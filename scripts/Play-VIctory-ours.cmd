@@ -15,7 +15,7 @@ set VICTORY_JOIN_COPIES=1
 set VICTORY_INDIRECT_WINDOW=1
 set VICTORY_RELAY_COPY=1
 set VICTORY_CARD_STEPS=4
-set VICTORY_INDIRECT_BATCH=4
+set VICTORY_INDIRECT_BATCH=16
 set VICTORY_MAP_THREADS=1
 set VICTORY_CARD_AWAKE=1
 set VICTORY_SHOW_AFTER=1
@@ -23,7 +23,7 @@ set VICTORY_AMBIENT=0.8
 set VICTORY_THIN=1
 set VICTORY_JOIN_PARTS=8
 set VICTORY_UPLOAD_AHEAD=1
-set VICTORY_LEVELS_ON_DEMAND=1
+set VICTORY_LEVELS_ON_DEMAND=0
 REM MIN_KB to NIE to samo co MIN_MB: MIN_MB nadpisuje MIN_KB (wtedy 1 MiB,
 REM czyli prawie nic na karcie i 10,6 -> 6,1 fps). MIN_KB=64 KiB bierze
 REM KAZDY bufor na karte - na niej zapis i porownanie nie ida przez magistrale.
@@ -48,6 +48,8 @@ REM --- nakladka CPU/GPU: submisje bez czekania na kazda (1), a wpisywanie
 REM pod zapisy shaderow na wielu watkach (2). GPU spadlo 35 -> 10 ms,
 REM klatka 168 -> 93 ms. Bez tego pipeline czeka na kazda submisje. ---
 set VICTORY_LATE_WAIT=2
+set VICTORY_WIDE_FILLS=1
+REM LEVELS_ON_DEMAND=0 trzyma wszystkie mipmapy - tekstury ostre
 
 REM --- VICTORY_INPLACE=2 nie laczyc z LATE_WAIT (wlasne ograniczenie) ---
 
