@@ -48,6 +48,12 @@ REM --- nakladka CPU/GPU: submisje bez czekania na kazda (1), a wpisywanie
 REM pod zapisy shaderow na wielu watkach (2). GPU spadlo 35 -> 10 ms,
 REM klatka 168 -> 93 ms. Bez tego pipeline czeka na kazda submisje. ---
 set VICTORY_LATE_WAIT=2
+REM write-back na 8 watkach (WIDE_MERGE) i krotsze budzenie (WIDE_SPIN);
+REM ASK_ONCE: jedno pytanie o zapisy na bufor zamiast tysiecy.
+REM back spadl 33-36 -> 18-19 ms, max fps 10,5 -> 12,1. Nie laczyc z WAVE_WIDE.
+set VICTORY_WIDE_MERGE=1
+set VICTORY_WIDE_SPIN=80
+set VICTORY_ASK_ONCE=1
 set VICTORY_WIDE_FILLS=1
 REM LEVELS_ON_DEMAND=0 trzyma wszystkie mipmapy - tekstury ostre
 
