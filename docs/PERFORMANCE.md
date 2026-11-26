@@ -79,7 +79,7 @@ Dalsze kierunki: wsadowe odczyty zwrotne, porównania na compute po stronie GPU,
 
 Migotanie i niska rozdzielczosc tekstur to `VICTORY_LEVELS_ON_DEMAND=1`: poziomy mipmap ponad 1 MB powstawaly dopiero na zadanie, wiec w kadrze siedzialy najnizsze. `LEVELS_ON_DEMAND=0` tworzy wszystkie od razu - obraz jest ostry (dowod: docs/screenshot-intro.jpg), kosztem ~1,5 fps i GPU 10 -> 15-21 ms. Zostaje 0.
 
-Dodatkowo: `INDIRECT_BATCH=16` i `WIDE_FILLS=1` - oba zostaja. Odrzucone: `WAVE_WIDE=1` (dwa razy device removed w menu), `QUICK_MIRROR`, `REFRESH_FRONT`, `SEND_CHANGED` (bez zmiany).
+Dodatkowo: `INDIRECT_BATCH=16` i `WIDE_FILLS=1` - oba zostaja. Odrzucone: `WAVE_WIDE=1` (dwa razy device removed w menu), `QUICK_MIRROR`, `REFRESH_FRONT`, `SEND_CHANGED`, `LATE_WAIT=3` (bez zmiany / gorzej).
 
 ## Ocena 30 fps
 
