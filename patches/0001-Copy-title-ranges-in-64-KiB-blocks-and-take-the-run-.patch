@@ -1,0 +1,88 @@
+From a9a718e1e819d5f872feecf73a2dad6aae59bdf2 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Thu, 26 Nov 2026 18:26:41 +0100
+Subject: [PATCH 1/2] Copy title ranges in 64 KiB blocks and take the run locks
+ once: 4 KiB steps armed the fault handler and a mutex twice per page (35,000
+ a frame). Copies 220 -> 21 ms, frame 168 -> 100 ms
+
+---
+ crates/victory-gpu/src/shadow.rs | 45 +++++++++++++++++++++++++-------
+ 1 file changed, 36 insertions(+), 9 deletions(-)
+
+diff --git a/crates/victory-gpu/src/shadow.rs b/crates/victory-gpu/src/shadow.rs
+index 14dc160..8b0420a 100644
+--- a/crates/victory-gpu/src/shadow.rs
++++ b/crates/victory-gpu/src/shadow.rs
+@@ -4033,26 +4033,51 @@ impl Shadow {
+         };
+         let whole = !known && card.before.lock().unwrap_or_else(|e| e.into_inner()).is_none();
+         let start = self.start as usize;
++        /// The step a range is copied in. Pages of 4 KiB cost a fault handler
++        /// arm and two locks each: 35,000 of them a frame (run 1126). A block
++        /// is copied with one `rep movsb` and the locks are taken once for the
++        /// whole range.
++        const BLOCK: usize = 64 << 10;
++        if whole {
++            // Fresh content: there is nothing to compare it with, so the range
++            // is copied as it is.
++            let mut at = from;
++            while at < to {
++                let next = (at + BLOCK).min(to);
++                // SAFETY: inside the mapping of the copy's CPU side, which
++                // nothing else reads or writes there (the card copies from it):
++                // no shader's range holds it, and the parts of a refresh lie
++                // apart.
++                let held = unsafe { std::slice::from_raw_parts_mut(self.data.add(at - start), next - at) };
++                crate::host::copy_mapped(held.as_mut_ptr(), at as *const u8, next - at, false);
++                at = next;
++            }
++            self.changed(from - start, to - start);
++            self.card_changed_runs(std::iter::once((from - start, to - start)));
++            SEND[0].fetch_add((to - from) as u64, Ordering::Relaxed);
++            SEND[2].fetch_add((to - from) as u64, Ordering::Relaxed);
++            SEND[3].fetch_add(1, Ordering::Relaxed);
++            return to - from;
++        }
++        // Content the copy held before: only the dwords that differ go in. The
++        // runs are gathered and the dirty list is taken once for the range.
++        let mut sent: Vec<(usize, usize)> = Vec::new();
+         TITLE.with_borrow_mut(|title| {
+-            title.resize(PAGE, 0);
++            title.resize(BLOCK, 0);
+             let mut at = from;
+             while at < to {
+-                let n = (PAGE - at % PAGE).min(to - at);
++                let n = (BLOCK - at % BLOCK).min(to - at);
+                 let title = &mut title[..n];
+                 // (Pages that are not there read as zeros.)
+                 crate::host::copy_mapped(title.as_mut_ptr(), at as *const u8, n, false);
+-                // SAFETY: inside the mapping of the copy's CPU side, which
+-                // nothing else reads or writes there (the card copies from
+-                // it): no shader's range holds it, and the parts of a
+-                // refresh lie apart.
++                // SAFETY: inside the mapping of the copy's CPU side, as above.
+                 let held = unsafe { std::slice::from_raw_parts_mut(self.data.add(at - start), n) };
+                 let was = crate::host::upcheck::on().then(|| held.to_vec());
+-                let runs = if whole { vec![(0, n)] } else { dword_runs(at, held, title, 0) };
++                let runs = word_runs(at, held, title);
+                 for &(a, len) in &runs {
+                     held[a..a + len].copy_from_slice(&title[a..a + len]);
+-                    self.changed(at - start + a, at - start + a + len);
++                    sent.push((at - start + a, at - start + a + len));
+                 }
+-                self.card_changed_runs(runs.iter().map(|&(a, len)| (at - start + a, at - start + a + len)));
+                 if let Some(was) = was {
+                     crate::host::upcheck::note(self.id, at - start, &was, held);
+                 }
+@@ -4065,6 +4090,8 @@ impl Shadow {
+                 at += n;
+             }
+         });
++        self.changed(from - start, to - start);
++        self.card_changed_runs(sent.into_iter());
+         to - from
+     }
+ 
+-- 
+2.55.0.windows.3
+

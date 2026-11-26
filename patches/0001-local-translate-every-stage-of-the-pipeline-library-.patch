@@ -1,0 +1,26 @@
+From 1286e6f791ade8ac73b9cc1e4688e5da5e7fda94 Mon Sep 17 00:00:00 2001
+From: local <a@b>
+Date: Tue, 24 Nov 2026 20:49:13 +0100
+Subject: [PATCH] local: translate every stage of the pipeline library, not
+ only compute
+
+---
+ make_game.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/make_game.py b/make_game.py
+index b38f334ff..6cece6b08 100644
+--- a/make_game.py
++++ b/make_game.py
+@@ -1474,7 +1474,7 @@ def library_shaders(game: str, work: str, mc_signature: str, jobs: int, emulate:
+                     if entry.name.endswith(suffixes) and entry.is_file(follow_symlinks=False):
+                         os.unlink(entry.path)
+     carve = os.path.join(work, "shaders", "dxbc")
+-    py("shader_library.py", archive, "--out", unpacked, "--stages", "cs", "--disasm", "--jobs", str(jobs),
++    py("shader_library.py", archive, "--out", unpacked, "--stages", "all", "--disasm", "--jobs", str(jobs),
+        *(["--carve", carve] if os.path.isdir(carve) else []))
+     translate(os.path.join(unpacked, "disasm"), spirv, jobs, emulate=emulate, fallbacks=fallbacks)
+     verify_fspx_key_clash(spirv, translated, "pipeline library")
+-- 
+2.55.0.windows.3
+

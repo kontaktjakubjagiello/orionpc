@@ -1,0 +1,33 @@
+From 062172e87911c870aecab7c4f045244c2a870596 Mon Sep 17 00:00:00 2001
+From: local <a@b>
+Date: Tue, 24 Nov 2026 23:16:25 +0100
+Subject: [PATCH] local: dump the program on a missing translation under
+ LEONIDA_DBG
+
+---
+ runtime/shims/d3d12_vulkan_device.cpp | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/runtime/shims/d3d12_vulkan_device.cpp b/runtime/shims/d3d12_vulkan_device.cpp
+index 94a94b0d5..1cb4d8258 100644
+--- a/runtime/shims/d3d12_vulkan_device.cpp
++++ b/runtime/shims/d3d12_vulkan_device.cpp
+@@ -3545,6 +3545,15 @@ public:
+             });
+             if (!stage.entry) {
+                 std::fprintf(stderr, "[rt] d3d12: no translated %s for FSSM sha256 %s\n", stage.name, hash.c_str());
++                if (std::getenv("LEONIDA_DBG") && library->loaded()) {
++                    // Diagnostic: keep the program the title just passed, so it can be translated offline and added.
++                    std::error_code ec;
++                    const std::filesystem::path dir = library->directory() / "missing";
++                    std::filesystem::create_directories(dir, ec);
++                    std::ofstream out(dir / (std::string(stage.name) + "_" + hash + ".fssm"), std::ios::binary);
++                    out.write(reinterpret_cast<const char*>(stage.fssm.data()),
++                              static_cast<std::streamsize>(stage.fssm.size()));
++                }
+                 return E_INVALIDARG;
+             }
+             if (stage.entry->binding_count) {
+-- 
+2.55.0.windows.3
+

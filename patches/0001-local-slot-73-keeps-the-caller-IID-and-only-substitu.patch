@@ -1,0 +1,59 @@
+From d1ff2f4537bd80cd320fcd4601a057f4da4b3e2c Mon Sep 17 00:00:00 2001
+From: local <a@b>
+Date: Tue, 24 Nov 2026 20:41:30 +0100
+Subject: [PATCH] local: slot 73 keeps the caller IID and only substitutes the
+ PC one on failure
+
+---
+ runtime/shims/d3d12_xs_device.cpp | 26 ++++++++++++++++----------
+ 1 file changed, 16 insertions(+), 10 deletions(-)
+
+diff --git a/runtime/shims/d3d12_xs_device.cpp b/runtime/shims/d3d12_xs_device.cpp
+index bf070ead0..74a2dcf40 100644
+--- a/runtime/shims/d3d12_xs_device.cpp
++++ b/runtime/shims/d3d12_xs_device.cpp
+@@ -1562,18 +1562,23 @@ HRESULT proxy_create_command_list_x(DeviceProxy* self, std::uint64_t desc_word,
+     auto* allocator = allocator_proxy_real_allocator(reinterpret_cast<void*>(allocator_word));
+     if (!allocator) allocator = reinterpret_cast<ID3D12CommandAllocator*>(allocator_word);
+     auto* initial_state = reinterpret_cast<ID3D12PipelineState*>(initial_state_word);
+-    // riid is the console command-list IID, which is not in the PC SDK: create the PC graphics list of that type and
+-    // wrap it under the PC IID, so the title's console list proxy is still what comes back (retail_boot_chain 3.3).
+-    static std::atomic<bool> logged_iid{false};
+-    if (first_call(logged_iid))
+-        std::fprintf(stderr, "[rt] d3d12_xs: slot 73 console list IID %08lx-%04hx-%04hx replaced by the PC one\n",
+-                     static_cast<unsigned long>(riid->Data1), riid->Data2, riid->Data3);
+     const IID pc_list_iid = __uuidof(ID3D12GraphicsCommandList);
+     void* created = nullptr;
+-    const HRESULT hr = self->real->CreateCommandList(0, type, allocator, initial_state,
+-                                                     pc_list_iid, &created);
+-    if (FAILED(hr)) return hr;
+-    return wrap_list(static_cast<IUnknown*>(created), self, &pc_list_iid, out);
++    const IID* used_iid = riid;
++    HRESULT hr = self->real->CreateCommandList(0, type, allocator, initial_state, *riid, &created);
++    if (FAILED(hr) || !created) {
++        // The retail title asks for a console command-list IID no PC device answers (retail_boot_chain 3.3): retry
++        // with the PC interface, so the title's console list proxy is what comes back.
++        created = nullptr;
++        hr = self->real->CreateCommandList(0, type, allocator, initial_state, pc_list_iid, &created);
++        if (FAILED(hr)) return hr;
++        used_iid = &pc_list_iid;
++        static std::atomic<bool> logged_iid{false};
++        if (first_call(logged_iid))
++            std::fprintf(stderr, "[rt] d3d12_xs: slot 73 console list IID %08lx-%04hx-%04hx replaced by the PC one\n",
++                         static_cast<unsigned long>(riid->Data1), riid->Data2, riid->Data3);
++    }
++    return wrap_list(static_cast<IUnknown*>(created), self, used_iid, out);
+ }
+ 
+ // Device slot 48, measured on the retail title: (desc, riid, out) with riid = IID_ID3D12CommandQueue. On the PC the
+@@ -2432,6 +2437,7 @@ std::uint64_t proxy_slot74(std::uint64_t a1, std::uint64_t a2, std::uint64_t a3)
+                      static_cast<unsigned long long>(a1), static_cast<unsigned long long>(a2),
+                      static_cast<unsigned long long>(a3));
+     return hr_to_u64(S_OK);
++}
+ 
+ // Xbox slot 86: CreatePipelineState(desc, riid, out), forwarded to PC ID3D12Device2::CreatePipelineState (PC slot 47).
+ HRESULT proxy_create_pipeline_state(DeviceProxy* self, const D3D12_PIPELINE_STATE_STREAM_DESC* desc, const IID* riid,
+-- 
+2.55.0.windows.3
+

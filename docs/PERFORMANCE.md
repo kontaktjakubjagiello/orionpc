@@ -1,0 +1,61 @@
+# Pomiary wydajności (2026-11-26)
+
+Metoda: jedna scena (INTRO, seria-s), wejście skryptem klawiszy `VICTORY_KEYS` (A na padzie to `Enter`),
+odczyt linii `fps, N ms/frame (N preparing ... N on the GPU ... N copying back)` z logu, porównywane tylko
+próbki przy podobnej liczbie draws (4,2–5,2 tys.). Każda zmiana: build + test modułu + przebieg na scenie.
+
+## Punkt wyjścia
+
+Klatka 168–270 ms: kopie 77–154 ms, GPU 41–55 ms, write-back 45–66 ms. Użycie CPU: **6 wątków z 138,
+408% z 2400%** — sprzęt nie jest wąskim gardłem, praca jest zwężona do kilku etapów.
+
+## Runda 1 — wątki (przełączniki)
+
+| Wariant | fps | preparing | GPU | back |
+|---|---|---|---|---|
+| wyjściowy (LAND 4, THIN 8) | 3,6–5,4 | 77–154 ms | 41–55 ms | 45–66 ms |
+| `INPLACE=2` (zero kopii, bufory na pamięci tytułu) | 2,5–4,7 | 61–94 ms | 73–139 ms | 40–59 ms |
+| `INPLACE=2` + wątki | 7,2 | 43–56 ms | 56 ms | 34–40 ms |
+| **LAND 10 / THIN 16 / UNDER_WIDE / FAST 6** | **8,5–8,9** | **42–45 ms** | **34 ms** | 31–34 ms |
+
+Wniosek: `INPLACE=2` przegrywa — likwiduje kopie, ale pamięć tytułu jest pamięcią systemową, więc każdy dostęp
+GPU idzie przez PCIe (GPU 34 → 56–139 ms).
+
+## Runda 2 — kod
+
+Kopie szły stronami 4 KiB: każde to wejście w handler błędu (`rep movsb`) i **dwie blokady** — 35 000 stron × 2
+zamki na klatkę, przy 10 wątkach na jednym muteksie. Wymierzone 137,8 MB w 220 ms (626 MB/s).
+
+- kopie **blokami 64 KiB jednym `copy_mapped`**, blokady raz na zakres, bez porównania dla świeżej treści:
+  **220 ms → 19–27 ms** (~6 GB/s),
+- porównania na AVX2 (`word_runs`) zamiast skalarnych dwordów,
+- nakładka CPU/GPU (`LATE_WAIT=2`): GPU 35 → 10 ms.
+
+| Wariant | fps | frame | GPU |
+|---|---|---|---|
+| runda 1 | 8,5–8,9 | 116–120 ms | 34–36 ms |
+| `LATE_WAIT=1` | 9,6–9,8 | 102–104 ms | 17–18 ms |
+| **`LATE_WAIT=2` + bloki 64 KiB** | **9,9–10,8** | **93–101 ms** | **10–12 ms** |
+
+## Runda 3 — write-back i zamek bufora
+
+- write-back scalany AVX2 (`back_avx2`, jedno przejście 32-bajtowe; 32 testy modułu),
+- kopie poza zamkiem bufora (markowanie pod zamkiem, bajty bez niego): `preparing` 45 → 43 ms.
+
+## Odrzucone (zmierzone)
+
+| Próba | Wynik |
+|---|---|
+| `SUBMIT_FRAMES=2`, `HEAP_SYNC=0`, `JOIN_PARTS=24`, `PAGE_PARTS=0` | bez zmian (9,7–10,6) |
+| `COPY_MODE=plain` | bez zmian — strażnik stron nie jest kosztem, kosztem są bajty |
+| `CARD_BUFFERS_MIN_MB=1` | **6,1** — `MIN_MB` nadpisuje `MIN_KB` |
+| `CARD_BUFFERS_MB=4096` | **5,4**, GPU 10 → 95 ms (wypieranie z VRAM) |
+| **`CARD_BUFFERS_MIN_KB=64` + limit domyślny** | **10,1–10,6** ✔ |
+
+## Stan i wnioski
+
+3,6–5,4 fps → **10,1–10,6 fps** przy tej samej scenie. Klatka 92–99 ms: write-back 32 ms, kopie 22 ms,
+GPU 10,5 ms. Karta ma zapas — ścianą jest emulacja pamięci tytułu (~200 MB ruchu na klatkę przez magistralę)
+i to, że praca siedzi w kilku etapach, a nie na 24 rdzeniach.
+
+Dalsze kierunki: wsadowe odczyty zwrotne, porównania na compute po stronie GPU, `inplace` bez spychania GPU na PCIe.

@@ -1,0 +1,230 @@
+From adf192238d2faf1dc02d9cb1f399602ee3bb0354 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Thu, 26 Nov 2026 19:34:29 +0100
+Subject: [PATCH 2/2] Merge shader writes back in AVX2, and copy pages outside
+ the per-buffer lock so several threads do not queue on one buffer
+
+---
+ crates/victory-gpu/src/host.rs   |   6 ++
+ crates/victory-gpu/src/shadow.rs | 171 +++++++++++++++++++++----------
+ 2 files changed, 122 insertions(+), 55 deletions(-)
+
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+index d1088cc..91e48ba 100644
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -8419,6 +8419,12 @@ pub(crate) fn read_there(src: *const u8, dst: &mut [u8]) -> usize {
+     got
+ }
+ 
++/// Whether this processor has AVX2 (looked up once).
++pub(crate) fn avx2() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::arch::is_x86_feature_detected!("avx2"))
++}
++
+ /// Copies `len` bytes from `src` to `dst` unless a source page is not
+ /// readable.
+ fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
+diff --git a/crates/victory-gpu/src/shadow.rs b/crates/victory-gpu/src/shadow.rs
+index 8b0420a..382369d 100644
+--- a/crates/victory-gpu/src/shadow.rs
++++ b/crates/victory-gpu/src/shadow.rs
+@@ -1920,15 +1920,22 @@ fn back_piece(
+     // through 0xffffffff00000000; PalmVIDev e0b70476, VIctory f39c6c2).
+     mask.clear();
+     mask.resize(n, 0);
+-    let mut differs = 0u8;
+-    for (((t, h), o), m) in title.iter_mut().zip(host.iter_mut()).zip(old).zip(mask.iter_mut()) {
+-        let gpu = if (*h != *o) & (*t == *o) { 0xffu8 } else { 0 };
+-        let merged = (*t & !gpu) | (*h & gpu);
+-        *m = merged ^ *t;
+-        differs |= *m;
+-        *t = merged;
+-        *h = merged;
+-    }
++    let differs = match crate::host::avx2() {
++        // SAFETY: the processor has AVX2; the slices are of one length.
++        true => unsafe { back_avx2(host, old, title, mask) },
++        false => {
++            let mut differs = 0u8;
++            for (((t, h), o), m) in title.iter_mut().zip(host.iter_mut()).zip(old).zip(mask.iter_mut()) {
++                let gpu = if (*h != *o) & (*t == *o) { 0xffu8 } else { 0 };
++                let merged = (*t & !gpu) | (*h & gpu);
++                *m = merged ^ *t;
++                differs |= *m;
++                *t = merged;
++                *h = merged;
++            }
++            differs
++        }
++    };
+     if differs == 0 {
+         return None;
+     }
+@@ -1948,6 +1955,54 @@ fn back_piece(
+     Some((first, n))
+ }
+ 
++/// [`back_piece`]'s merge, 32 bytes at a time: the GPU's byte where the copy's
++/// byte is not what it was before the submission and the title left its byte
++/// as it was, else the title's; `mask` says which bytes go back.
++///
++/// # Safety
++/// AVX2, and `host`, `old`, `title` and `mask` of one length.
++#[cfg(target_arch = "x86_64")]
++#[target_feature(enable = "avx2")]
++unsafe fn back_avx2(host: &mut [u8], old: &[u8], title: &mut [u8], mask: &mut [u8]) -> u8 {
++    use std::arch::x86_64::*;
++    let n = host.len();
++    let mut any = false;
++    let mut i = 0;
++    while i + 32 <= n {
++        // SAFETY: 32 bytes are there from `i` on in every slice.
++        let h = unsafe { _mm256_loadu_si256(host.as_ptr().add(i) as *const __m256i) };
++        let o = unsafe { _mm256_loadu_si256(old.as_ptr().add(i) as *const __m256i) };
++        let t = unsafe { _mm256_loadu_si256(title.as_ptr().add(i) as *const __m256i) };
++        let same = _mm256_cmpeq_epi8(h, o);
++        let title_same = _mm256_cmpeq_epi8(t, o);
++        let gpu = _mm256_andnot_si256(same, title_same);
++        let merged = _mm256_or_si256(_mm256_andnot_si256(gpu, t), _mm256_and_si256(gpu, h));
++        // 0xff where a byte goes back.
++        let goes = _mm256_andnot_si256(_mm256_cmpeq_epi8(t, merged), _mm256_set1_epi8(-1));
++        unsafe {
++            _mm256_storeu_si256(title.as_mut_ptr().add(i) as *mut __m256i, merged);
++            _mm256_storeu_si256(host.as_mut_ptr().add(i) as *mut __m256i, merged);
++            _mm256_storeu_si256(mask.as_mut_ptr().add(i) as *mut __m256i, goes);
++        }
++        any |= _mm256_movemask_epi8(goes) != 0;
++        i += 32;
++    }
++    while i < n {
++        let (t, h, o) = unsafe { (*title.get_unchecked_mut(i), *host.get_unchecked(i), *old.get_unchecked(i)) };
++        let gpu = (h != o) & (t == o);
++        let merged = if gpu { h } else { t };
++        unsafe {
++            *title.get_unchecked_mut(i) = merged;
++            *host.get_unchecked_mut(i) = merged;
++            *mask.get_unchecked_mut(i) = if merged != t { 0xff } else { 0 };
++        }
++        any |= merged != t;
++        i += 1;
++    }
++    if any { 0xff } else { 0 }
++}
++
++
+ /// Since the last frame-rate line, of [`Shadow::merge_under_writes`]: pages
+ /// compared, changed runs put in, and their bytes.
+ static MERGED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+@@ -3845,55 +3900,61 @@ impl Shadow {
+     /// asking), whole pages within the buffer.
+     fn copy_stale(&self, from: usize, to: usize, now: u64, written: &[(usize, u64)]) -> usize {
+         let base = self.start as usize / PAGE;
+-        let mut copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
+-        let mut writes = written.iter().peekable();
+-        // Pages the range holds in part are never noted in `copied`, and
+-        // were copied again at every refresh of the range, written or not:
+-        // of the heap's buffer views alone two ends for each of 4,400
+-        // copies, every frame. A range that was taken whole, and not written
+-        // since, is as it was.
+-        let ranged = if crate::watch::light() { self.ranged(from, to) } else { 0 };
+-        let (mut runs, mut run) = (Vec::new(), None::<(usize, bool)>);
+-        // Pages taken before and written since: in the order of their runs.
+-        let mut again_at: Vec<(usize, u64)> = Vec::new();
+-        let last = (to - 1) / PAGE;
+-        for page in from / PAGE..=last {
+-            let write = match writes.peek() {
+-                Some(&&(p, w)) if p == page => {
+-                    writes.next();
+-                    w
+-                }
+-                _ => 0,
+-            };
+-            let at = &mut copied[page - base];
+-            let taken = (*at).max(ranged);
+-            if taken == 0 || write > taken {
+-                // A page only partly in the range is copied in part: it
+-                // stays stale for the rest.
+-                let (start, end) = (self.start as usize, (self.start + self.len) as usize);
+-                if (page * PAGE).max(start) >= from && ((page + 1) * PAGE).min(end) <= to {
+-                    *at = now;
+-                }
+-                // Cut where pages taken before meet pages never taken.
+-                let again = taken != 0;
+-                if again {
+-                    again_at.push((page, taken));
+-                }
+-                if let Some((first, known)) = run
+-                    && known != again
+-                {
++        // Pages are marked under the lock; the bytes are copied outside it, so
++        // that copies of one buffer on several threads do not queue behind each
++        // other (140 MB a frame in it).
++        let (runs, again_at) = {
++            let mut copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
++            let mut writes = written.iter().peekable();
++            // Pages the range holds in part are never noted in `copied`, and
++            // were copied again at every refresh of the range, written or not:
++            // of the heap's buffer views alone two ends for each of 4,400
++            // copies, every frame. A range that was taken whole, and not written
++            // since, is as it was.
++            let ranged = if crate::watch::light() { self.ranged(from, to) } else { 0 };
++            let (mut runs, mut run) = (Vec::new(), None::<(usize, bool)>);
++            // Pages taken before and written since: in the order of their runs.
++            let mut again_at: Vec<(usize, u64)> = Vec::new();
++            let last = (to - 1) / PAGE;
++            for page in from / PAGE..=last {
++                let write = match writes.peek() {
++                    Some(&&(p, w)) if p == page => {
++                        writes.next();
++                        w
++                    }
++                    _ => 0,
++                };
++                let at = &mut copied[page - base];
++                let taken = (*at).max(ranged);
++                if taken == 0 || write > taken {
++                    // A page only partly in the range is copied in part: it
++                    // stays stale for the rest.
++                    let (start, end) = (self.start as usize, (self.start + self.len) as usize);
++                    if (page * PAGE).max(start) >= from && ((page + 1) * PAGE).min(end) <= to {
++                        *at = now;
++                    }
++                    // Cut where pages taken before meet pages never taken.
++                    let again = taken != 0;
++                    if again {
++                        again_at.push((page, taken));
++                    }
++                    if let Some((first, known)) = run
++                        && known != again
++                    {
++                        runs.push(((first * PAGE).max(from), (page * PAGE).min(to), known));
++                        run = None;
++                    }
++                    run.get_or_insert((page, again));
++                } else if let Some((first, known)) = run.take() {
+                     runs.push(((first * PAGE).max(from), (page * PAGE).min(to), known));
+-                    run = None;
+                 }
+-                run.get_or_insert((page, again));
+-            } else if let Some((first, known)) = run.take() {
+-                runs.push(((first * PAGE).max(from), (page * PAGE).min(to), known));
+             }
+-        }
+-        // Cut to the range: next to it shaders may be writing the copy.
+-        if let Some((first, known)) = run {
+-            runs.push(((first * PAGE).max(from), ((last + 1) * PAGE).min(to), known));
+-        }
++            // Cut to the range: next to it shaders may be writing the copy.
++            if let Some((first, known)) = run {
++                runs.push(((first * PAGE).max(from), ((last + 1) * PAGE).min(to), known));
++            }
++            (runs, again_at)
++        };
+         let runs = by_parts(runs, &again_at, &crate::watch::parts_written(&again_at));
+         let bytes = self.take_all(runs);
+         if crate::watch::light() {
+-- 
+2.55.0.windows.3
+

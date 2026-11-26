@@ -1,0 +1,9 @@
+# logi, klatki, cache
+*.log
+*.png
+*.jpg
+cf-*/
+victory-data/
+victory-cache/
+target/
+__pycache__/

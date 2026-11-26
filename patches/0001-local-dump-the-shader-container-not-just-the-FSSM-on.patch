@@ -1,0 +1,37 @@
+From 583c20f74f8cf8b7f33636a1c9340b402f2215d6 Mon Sep 17 00:00:00 2001
+From: local <a@b>
+Date: Tue, 24 Nov 2026 23:22:58 +0100
+Subject: [PATCH] local: dump the shader container (not just the FSSM) on a
+ missing translation
+
+---
+ runtime/shims/d3d12_vulkan_device.cpp | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/runtime/shims/d3d12_vulkan_device.cpp b/runtime/shims/d3d12_vulkan_device.cpp
+index 1cb4d8258..602ff7fcf 100644
+--- a/runtime/shims/d3d12_vulkan_device.cpp
++++ b/runtime/shims/d3d12_vulkan_device.cpp
+@@ -3546,13 +3546,15 @@ public:
+             if (!stage.entry) {
+                 std::fprintf(stderr, "[rt] d3d12: no translated %s for FSSM sha256 %s\n", stage.name, hash.c_str());
+                 if (std::getenv("LEONIDA_DBG") && library->loaded()) {
+-                    // Diagnostic: keep the program the title just passed, so it can be translated offline and added.
++                    // Diagnostic: keep the container the title just passed (signatures and PSV0 live in it, the
++                    // translator needs them), named by stage and FSSM hash so the caller can map it back.
+                     std::error_code ec;
+                     const std::filesystem::path dir = library->directory() / "missing";
+                     std::filesystem::create_directories(dir, ec);
+-                    std::ofstream out(dir / (std::string(stage.name) + "_" + hash + ".fssm"), std::ios::binary);
+-                    out.write(reinterpret_cast<const char*>(stage.fssm.data()),
+-                              static_cast<std::streamsize>(stage.fssm.size()));
++                    const std::string base = std::string(stage.name) + "_" + hash;
++                    std::ofstream out(dir / (base + ".dxbc"), std::ios::binary);
++                    out.write(reinterpret_cast<const char*>(stage.code.pShaderBytecode),
++                              static_cast<std::streamsize>(stage.code.BytecodeLength));
+                 }
+                 return E_INVALIDARG;
+             }
+-- 
+2.55.0.windows.3
+

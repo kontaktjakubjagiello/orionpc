@@ -1,0 +1,16 @@
+Leonida Forge — NOTICE
+
+Kod w tym repozytorium (skrypty, narzędzia, patche, dokumentacja) jest autorski.
+
+Patche w `patches/` stosuje się na dwa projekty społecznościowe objęte GNU GPL v3:
+
+- warstwa zgodności: codec-d/cool_fox, mirror: https://github.com/DoubleGhosty/cool_fox
+  (commit bazowy f4b48ad — "Publish the pareto-residency Windows build and portable launcher"),
+- wcześniejszy wariant: https://github.com/Marvisak/VIctory,
+- warstwa Leonida: https://github.com/ItsNotRexed/Leonida (w chwili pisania 404), kopia robocza lokalna.
+
+Patche zachowują licencję GPL-3.0 drzew bazowych. Własna praca: wydajność (kopie blokami, scalanie AVX2,
+harmonogram CPU/GPU), poprawność obrazu, diagnostyka shaderów, rozpoznanie kontenera `.xvc` i łańcucha licencji,
+narzędzia i pomiary.
+
+Gra (GTA VI) i jej dane nie są częścią repozytorium — prawa należą do Rockstar Games / Take-Two.

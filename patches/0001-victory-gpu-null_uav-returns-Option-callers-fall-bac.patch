@@ -1,0 +1,91 @@
+From 3fed5d3f5628e0c18cd473466925e9eb717c66ea Mon Sep 17 00:00:00 2001
+From: local <a@b>
+Date: Wed, 25 Nov 2026 14:45:32 +0100
+Subject: [PATCH] victory-gpu: null_uav returns Option; callers fall back to
+ null_view without panicking
+
+---
+ crates/victory-gpu/src/descriptor/host.rs | 37 ++++++++++++-----------
+ 1 file changed, 20 insertions(+), 17 deletions(-)
+
+diff --git a/crates/victory-gpu/src/descriptor/host.rs b/crates/victory-gpu/src/descriptor/host.rs
+index ec2a167..c839093 100644
+--- a/crates/victory-gpu/src/descriptor/host.rs
++++ b/crates/victory-gpu/src/descriptor/host.rs
+@@ -290,12 +290,12 @@ pub(crate) fn null_uav_elements() -> u32 {
+ /// A zero-initialized 4 MiB buffer the host makes once, for heap slots
+ /// whose view the host cannot make but a shader still reads as a UAV.
+ #[cfg(windows)]
+-pub(crate) fn null_uav() -> windows::Win32::Graphics::Direct3D12::ID3D12Resource {
++pub(crate) fn null_uav() -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource> {
+     use windows::Win32::Graphics::Direct3D12::*;
+     use windows::Win32::Graphics::Dxgi::Common::*;
+-    static ZERO: OnceLock<ID3D12Resource> = OnceLock::new();
+-    ZERO.get_or_init(|| {
+-        let host = host().expect("host GPU before the null UAV");
++    static ZERO: OnceLock<Option<ID3D12Resource>> = OnceLock::new();
++    (*ZERO.get_or_init(|| {
++        let host = host()?;
+         let mut resource: Option<ID3D12Resource> = None;
+         // SAFETY: a committed resource of ours, kept for the process life.
+         let made = unsafe {
+@@ -322,9 +322,8 @@ pub(crate) fn null_uav() -> windows::Win32::Graphics::Direct3D12::ID3D12Resource
+                 &mut resource,
+             )
+         };
+-        let resource = resource.filter(|_| made.is_ok());
+-        resource.expect("the null UAV buffer")
+-    })
++        resource.filter(|_| made.is_ok())
++    }))
+     .clone()
+ }
+ 
+@@ -1040,15 +1039,17 @@ fn buffer_srv(
+                 },
+             };
+             // SAFETY: a slot of our heap; the zero buffer is the host's own.
++        if let Some(res) = null_uav() {
+             unsafe {
+                 host()?.device.CreateUnorderedAccessView(
+-                    &null_uav(),
++                    &res,
+                     None::<&ID3D12Resource>,
+                     Some(&zeros),
+                     at,
+                 )
+             };
+-            return None;
++        }
++        return None;
+         }
+         return None;
+     };
+@@ -1132,14 +1133,16 @@ fn buffer_uav(
+             },
+         };
+         // SAFETY: a slot of our heap; the zero buffer is the host's own.
+-        unsafe {
+-            host()?.device.CreateUnorderedAccessView(
+-                &null_uav(),
+-                None::<&ID3D12Resource>,
+-                Some(&zeros),
+-                at,
+-            )
+-        };
++        if let Some(res) = null_uav() {
++            unsafe {
++                host()?.device.CreateUnorderedAccessView(
++                    &res,
++                    None::<&ID3D12Resource>,
++                    Some(&zeros),
++                    at,
++                )
++            };
++        }
+         return None;
+     };
+     let resource = shadow.host_resource();
+-- 
+2.55.0.windows.3
+
