@@ -1,4 +1,4 @@
-# Leonida Forge
+# OrionPC
 
 Nasz własny warsztat uruchamiania **GTA VI (build 1.0.2.1, Xbox Series)** na zwykłym PC — wraz z warstwą
 wydajnościową, narzędziami do kontenera `.xvc` i pełną dokumentacją pomiarów.
