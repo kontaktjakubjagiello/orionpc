@@ -1,0 +1,125 @@
+From 575405c1ffbee039591841cde63d4ab6d9dd827a Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Thu, 26 Nov 2026 21:18:56 +0100
+Subject: [PATCH] Merge shader writes back on several threads when a submission
+ has many ranges: the frame kept 6 of 138 threads busy and this stage waits
+ for the card
+
+---
+ crates/victory-gpu/src/shadow.rs | 86 +++++++++++++++++++++++++-------
+ 1 file changed, 69 insertions(+), 17 deletions(-)
+
+diff --git a/crates/victory-gpu/src/shadow.rs b/crates/victory-gpu/src/shadow.rs
+index 382369d..3be2625 100644
+--- a/crates/victory-gpu/src/shadow.rs
++++ b/crates/victory-gpu/src/shadow.rs
+@@ -16,7 +16,7 @@
+ //! indexed heaps keep what their first use copied.
+ 
+ use std::collections::BTreeMap;
+-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
++use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
+ use std::sync::{Arc, Mutex, RwLock};
+ 
+ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+@@ -3246,22 +3246,50 @@ impl Shadow {
+             }
+             // Sized to each stretch read (`back_piece`): a zeroed 64 KiB per
+             // range, most of whose ranges differ nowhere, was most of the
+-            // work for small ranges.
+-            let (mut title, mut mask, mut runs) = (Vec::new(), Vec::new(), Vec::new());
+-            for (at, n) in differing {
+-                // SAFETY: inside the mapping; only the submitting thread
+-                // writes it.
+-                let host = unsafe { std::slice::from_raw_parts_mut(self.data.add(at), n) };
+-                let old = &before[at - from..at - from + n];
+-                let read = |first: usize, title: &mut [u8]| crate::host::read_into((start + at + first) as *const u8, title);
+-                let Some((first, n)) = back_piece(host, old, &mut title, &mut mask, &mut runs, read) else {
+-                    continue;
+-                };
+-                // Title memory as read, beside it with the card's bytes put
+-                // in: only the dwords that differ are written.
+-                let was: Vec<u8> = title.iter().zip(&mask).map(|(now, changed)| now ^ changed).collect();
+-                if !runs.is_empty() {
+-                    written += put_changed(start + at + first, &was[..n], &title[..n]);
++            // work for small ranges. Ranges lie apart and only this thread
++            // writes them, so many of them go on several threads: the frame
++            // had 6 of 138 threads busy (run 1126) and this is the stage that
++            // waits for the card's readback.
++            const WIDE_AT: usize = 16;
++            const WIDE_BYTES: usize = 1 << 20;
++            let written_ranges = differing;
++            let total: AtomicUsize = AtomicUsize::new(0);
++            let wide = written_ranges.len() >= WIDE_AT && written_ranges.iter().map(|r| r.1).sum::<usize>() >= WIDE_BYTES;
++            if wide {
++                let this = std::ptr::from_ref(self) as usize;
++                let old = before.as_ptr() as usize;
++                let ranges = written_ranges.as_ptr() as usize;
++                let total_ptr = std::ptr::from_ref(&total) as usize;
++                let count = written_ranges.len();
++                wide_each(count, move |i| {
++                    // SAFETY: `wide_each` joins every part before it returns,
++                    // so `self`, `before` and `total` are alive throughout; the
++                    // ranges lie apart.
++                    let me = unsafe { &*(this as *const Shadow) };
++                    let total = unsafe { &*(total_ptr as *const AtomicUsize) };
++                    let (at, n) = unsafe { *(ranges as *const (usize, usize)).add(i) };
++                    let old = unsafe { std::slice::from_raw_parts((old as *const u8).add(at - from), n) };
++                    let put = me.back_state(start, at, n, old);
++                    total.fetch_add(put, Ordering::Relaxed);
++                });
++                written += total.load(Ordering::Relaxed);
++            } else {
++                let (mut title, mut mask, mut runs) = (Vec::new(), Vec::new(), Vec::new());
++                for (at, n) in written_ranges {
++                    // SAFETY: inside the mapping; only the submitting thread
++                    // writes it.
++                    let host = unsafe { std::slice::from_raw_parts_mut(self.data.add(at), n) };
++                    let old = &before[at - from..at - from + n];
++                    let read = |first: usize, title: &mut [u8]| crate::host::read_into((start + at + first) as *const u8, title);
++                    let Some((first, n)) = back_piece(host, old, &mut title, &mut mask, &mut runs, read) else {
++                        continue;
++                    };
++                    // Title memory as read, beside it with the card's bytes put
++                    // in: only the dwords that differ are written.
++                    let was: Vec<u8> = title.iter().zip(&mask).map(|(now, changed)| now ^ changed).collect();
++                    if !runs.is_empty() {
++                        written += put_changed(start + at + first, &was[..n], &title[..n]);
++                    }
+                 }
+             }
+             // Our write shows as a title write at the copy's next refresh,
+@@ -3275,6 +3303,30 @@ impl Shadow {
+         written
+     }
+ 
++    /// [`back_piece`] and its put for one range, on the calling thread and with
++    /// buffers of its own: what [`Shadow::gpu_writes`] runs on several threads.
++    fn back_state(&self, start: usize, at: usize, n: usize, old: &[u8]) -> usize {
++        thread_local! {
++            /// Title memory, mask and runs, kept per thread.
++            static BUFFERS: std::cell::RefCell<(Vec<u8>, Vec<u8>, Vec<(usize, usize)>)> =
++                const { std::cell::RefCell::new((Vec::new(), Vec::new(), Vec::new())) };
++        }
++        // SAFETY: inside the mapping of the copy's CPU side; the ranges of one
++        // call lie apart, so no two threads write the same bytes.
++        let host = unsafe { std::slice::from_raw_parts_mut(self.data.add(at), n) };
++        let read = |first: usize, title: &mut [u8]| crate::host::read_into((start + at + first) as *const u8, title);
++        BUFFERS.with_borrow_mut(|(title, mask, runs)| {
++            let Some((first, n)) = back_piece(host, old, title, mask, runs, read) else {
++                return 0;
++            };
++            if runs.is_empty() {
++                return 0;
++            }
++            let was: Vec<u8> = title.iter().zip(&*mask).map(|(now, changed)| now ^ changed).collect();
++            put_changed(start + at + first, &was[..n], &title[..n])
++        })
++    }
++
+     /// Offsets `[from, to)` of the copy are compared with the snapshot: for
+     /// the frame line's counts.
+     fn compared(&self, from: usize, to: usize) {
+-- 
+2.55.0.windows.3
+

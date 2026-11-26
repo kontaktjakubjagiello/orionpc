@@ -53,7 +53,21 @@ zamki na klatkę, przy 10 wątkach na jednym muteksie. Wymierzone 137,8 MB w 220
 | `ASYNC_SUBMIT=1` | bez zmian — przy `LATE_WAIT=2` etap submitowania jest już przykryty |
 | **`CARD_BUFFERS_MIN_KB=64` + limit domyślny** | **10,1–10,6** ✔ |
 
-## Stan i wnioski
+## Runda 4 — gdzie jest ściana (sprzęt sprawdzony)
+
+RAM 5600 MT/s ustawione = katalogowo (XMP/EXPO), CPU 24 rdzenie, ale w grze zajęte **6 wątków z 138**
+i **408% z 2400%** (17%). GPU 10,5 ms — karta ma zapas. Wąskim gardłem jest zwężenie pracy do kilku etapów.
+Z tego powodu `ASYNC_SUBMIT=1` dało tyle samo (10,2–10,5) — etap submitowania jest już przykryty.
+
+## Runda 5 — równoległy write-back
+
+Merge zapisów szedł na jednym wątku; zakresy leżą rozłącznie, więc idą na pulę (`wide_each`) z progiem:
+
+- próg 4 zakresy / 256 KiB: 8,0–11,4 fps, `back` 26–38 ms — kolejka przy 25 submisjach zjadała zysk,
+- próg **16 zakresów / 1 MiB**: `back` 31–35 → **28–30 ms**, 9,7–11,1 fps przy ~4 tys. draws, 0 błędów.
+
+Wniosek: równoległość opłaca się tylko przy dużych zakresach; drobnica to czysty narzut kolejki.
+
 
 3,6–5,4 fps → **10,1–10,6 fps** przy tej samej scenie. Klatka 92–99 ms: write-back 32 ms, kopie 22 ms,
 GPU 10,5 ms. Karta ma zapas — ścianą jest emulacja pamięci tytułu (~200 MB ruchu na klatkę przez magistralę)
