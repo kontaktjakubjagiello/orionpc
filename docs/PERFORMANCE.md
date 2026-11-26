@@ -84,3 +84,9 @@ Dodatkowo: `INDIRECT_BATCH=16` i `WIDE_FILLS=1` - oba zostaja. Odrzucone: `WAVE_
 ## Ocena 30 fps
 
 50 kolejnych probek: avg 9,3 / max 10,5 fps, GPU 12,7 ms, 0 bledow, obraz ostry. Klatka ~100 ms to 22-25 ms kopii + 33-36 ms write-back; karta ma zapas (12 ms), wiec sciana jest emulacja pamieci tytulu. Do 30 fps trzeba by te ~58 ms niemal wyeliminowac - to praca nad modelem pamieci, nie nad przelacznikami.
+
+## Runda 7 — rozklad i pula watkow
+
+Wariant diagnostyczny pokazal rozklad przygotowania na klatke: 3,8 ms write-watch, 25,1 ms kroki list (21,2 ms odswiezenia, z czego 4844 z 5738 wie, ze nic nie kopiuje), 13,0 ms kopie w karcie, 15,7 ms czekanie na flights. Pula watkow byla rdzenie/4 z limitem 6, wiec 16 rdzeni stalo - teraz 3/4 rdzeni (limit 16) plus `VICTORY_WIDE_THREADS`. Odswiezanie bez dwoch alokacji na raz (bufory watku, wyjmowane `mem::take`; trzymana pozyczka `RefCell` wywalala tytul na zapisie do 0x0).
+
+Wynik: **9,2 -> 11,9 fps** (max 9,6 -> 12,3), CPU **428% -> 549%**, nadal 0 bledow.
