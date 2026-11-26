@@ -74,3 +74,13 @@ GPU 10,5 ms. Karta ma zapas — ścianą jest emulacja pamięci tytułu (~200 MB
 i to, że praca siedzi w kilku etapach, a nie na 24 rdzeniach.
 
 Dalsze kierunki: wsadowe odczyty zwrotne, porównania na compute po stronie GPU, `inplace` bez spychania GPU na PCIe.
+
+## Runda 6 - tekstury (koniec mydla)
+
+Migotanie i niska rozdzielczosc tekstur to `VICTORY_LEVELS_ON_DEMAND=1`: poziomy mipmap ponad 1 MB powstawaly dopiero na zadanie, wiec w kadrze siedzialy najnizsze. `LEVELS_ON_DEMAND=0` tworzy wszystkie od razu - obraz jest ostry (dowod: docs/screenshot-intro.jpg), kosztem ~1,5 fps i GPU 10 -> 15-21 ms. Zostaje 0.
+
+Dodatkowo: `INDIRECT_BATCH=16` i `WIDE_FILLS=1` - oba zostaja. Odrzucone: `WAVE_WIDE=1` (dwa razy device removed w menu), `QUICK_MIRROR`, `REFRESH_FRONT`, `SEND_CHANGED` (bez zmiany).
+
+## Ocena 30 fps
+
+50 kolejnych probek: avg 9,3 / max 10,5 fps, GPU 12,7 ms, 0 bledow, obraz ostry. Klatka ~100 ms to 22-25 ms kopii + 33-36 ms write-back; karta ma zapas (12 ms), wiec sciana jest emulacja pamieci tytulu. Do 30 fps trzeba by te ~58 ms niemal wyeliminowac - to praca nad modelem pamieci, nie nad przelacznikami.
