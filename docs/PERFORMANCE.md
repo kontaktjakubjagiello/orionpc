@@ -50,6 +50,7 @@ zamki na klatkę, przy 10 wątkach na jednym muteksie. Wymierzone 137,8 MB w 220
 | `COPY_MODE=plain` | bez zmian — strażnik stron nie jest kosztem, kosztem są bajty |
 | `CARD_BUFFERS_MIN_MB=1` | **6,1** — `MIN_MB` nadpisuje `MIN_KB` |
 | `CARD_BUFFERS_MB=4096` | **5,4**, GPU 10 → 95 ms (wypieranie z VRAM) |
+| `ASYNC_SUBMIT=1` | bez zmian — przy `LATE_WAIT=2` etap submitowania jest już przykryty |
 | **`CARD_BUFFERS_MIN_KB=64` + limit domyślny** | **10,1–10,6** ✔ |
 
 ## Stan i wnioski
