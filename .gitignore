@@ -2,6 +2,7 @@
 *.log
 *.png
 *.jpg
+!docs/*.jpg
 cf-*/
 victory-data/
 victory-cache/
